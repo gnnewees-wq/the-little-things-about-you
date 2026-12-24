@@ -320,7 +320,7 @@ const animationSpeed = 180;
 // ==================================
 
 const backgroundMusic = new Audio(
-    "/api/media?file=music/new-jeans-playlist.mp3"
+    "/api/music?track=new-jeans-playlist.mp3"
 );
 
 backgroundMusic.loop = true;
@@ -336,23 +336,23 @@ let backgroundMusicStarted = false;
 const vinylTracks = [
     {
         title: "Out Of Time — The Weeknd",
-        src: "/api/media?file=music/out-of-time.mp3"
+        src: "/api/music?track=out-of-time.mp3"
     },
     {
         title: "It's A Wrap — Mariah Carey",
-        src: "/api/media?file=music/its-a-wrap.mp3"
+        src: "/api/music?track=its-a-wrap.mp3"
     },
     {
         title: "You Are Not Alone — Michael Jackson",
-        src: "/api/media?file=music/you-are-not-alone.mp3"
+        src: "/api/music?track=you-are-not-alone.mp3"
     },
     {
         title: "Egotistic — MAMAMOO",
-        src: "/api/media?file=music/egotistic.mp3"
+        src: "/api/music?track=egotistic.mp3"
     },
     {
         title: "All I Ask — Adele",
-        src: "/api/media?file=music/all-i-ask.mp3"
+        src: "/api/music?track=all-i-ask.mp3"
     }
 ];
 
