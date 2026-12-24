@@ -42,16 +42,28 @@ async function verifySession(token, secret) {
     }
 }
 
+// Only these files can be retrieved through this endpoint.
+const allowedMedia = {
+    "memories/Memories.mp4": "video/mp4",
+
+    "music/new-jeans-playlist.mp3": "audio/mpeg",
+    "music/out-of-time.mp3": "audio/mpeg",
+    "music/its-a-wrap.mp3": "audio/mpeg",
+    "music/you-are-not-alone.mp3": "audio/mpeg",
+    "music/egotistic.mp3": "audio/mpeg",
+    "music/all-i-ask.mp3": "audio/mpeg"
+};
+
 export async function onRequestGet({ request, env }) {
-    // Check the R2 binding and session secret
     if (!env.PRIVATE_MEDIA || !env.SESSION_SECRET) {
         return new Response("Server configuration error.", {
             status: 500
         });
     }
 
-    // Read the login session cookie
+    // Check login session
     const cookies = request.headers.get("Cookie") || "";
+
     const sessionCookie = cookies
         .split(";")
         .map(cookie => cookie.trim())
@@ -61,7 +73,6 @@ export async function onRequestGet({ request, env }) {
         ? sessionCookie.substring("media_session=".length)
         : "";
 
-    // Reject visitors without a valid login session
     const authorized = await verifySession(
         token,
         env.SESSION_SECRET
@@ -71,37 +82,49 @@ export async function onRequestGet({ request, env }) {
         return new Response("Unauthorized", {
             status: 401,
             headers: {
-                "Cache-Control": "no-store"
+                "Cache-Control": "private, no-store"
             }
         });
     }
 
-    // Retrieve the private video from R2
-    const objectKey = "memories/Memories.mp4";
-    const rangeHeader = request.headers.get("Range");
+    // Default file is the existing memories video.
+    const url = new URL(request.url);
+    const requestedFile =
+        url.searchParams.get("file") || "memories/Memories.mp4";
 
-    let object;
-    let status = 200;
+    // Reject anything not on the allowed list.
+    const contentType = allowedMedia[requestedFile];
+
+    if (!contentType) {
+        return new Response("Media not found.", {
+            status: 404,
+            headers: {
+                "Cache-Control": "private, no-store"
+            }
+        });
+    }
 
     try {
+        const rangeHeader = request.headers.get("Range");
+
         if (rangeHeader) {
             const match = rangeHeader.match(/^bytes=(\d*)-(\d*)$/);
 
-            if (!match) {
+            if (!match || (!match[1] && !match[2])) {
                 return new Response("Invalid range.", {
                     status: 416
                 });
             }
 
-            const videoInfo = await env.PRIVATE_MEDIA.head(objectKey);
+            const info = await env.PRIVATE_MEDIA.head(requestedFile);
 
-            if (!videoInfo) {
-                return new Response("Video not found.", {
+            if (!info) {
+                return new Response("Media not found.", {
                     status: 404
                 });
             }
 
-            const totalSize = videoInfo.size;
+            const totalSize = info.size;
             let start;
             let end;
 
@@ -124,9 +147,11 @@ export async function onRequestGet({ request, env }) {
             }
 
             if (
+                !Number.isSafeInteger(start) ||
+                !Number.isSafeInteger(end) ||
+                start < 0 ||
                 start >= totalSize ||
-                end < start ||
-                start < 0
+                end < start
             ) {
                 return new Response("Range not satisfiable.", {
                     status: 416,
@@ -138,33 +163,40 @@ export async function onRequestGet({ request, env }) {
 
             end = Math.min(end, totalSize - 1);
 
-            object = await env.PRIVATE_MEDIA.get(objectKey, {
-                range: {
-                    offset: start,
-                    length: end - start + 1
+            const object = await env.PRIVATE_MEDIA.get(
+                requestedFile,
+                {
+                    range: {
+                        offset: start,
+                        length: end - start + 1
+                    }
                 }
-            });
+            );
 
-            status = 206;
-
-            const headers = new Headers({
-                "Content-Type": "video/mp4",
-                "Accept-Ranges": "bytes",
-                "Content-Length": String(end - start + 1),
-                "Content-Range": `bytes ${start}-${end}/${totalSize}`,
-                "Cache-Control": "private, no-store"
-            });
+            if (!object) {
+                return new Response("Media not found.", {
+                    status: 404
+                });
+            }
 
             return new Response(object.body, {
-                status,
-                headers
+                status: 206,
+                headers: {
+                    "Content-Type": contentType,
+                    "Accept-Ranges": "bytes",
+                    "Content-Length": String(end - start + 1),
+                    "Content-Range":
+                        `bytes ${start}-${end}/${totalSize}`,
+                    "Cache-Control": "private, no-store"
+                }
             });
         }
 
-        object = await env.PRIVATE_MEDIA.get(objectKey);
+        // Retrieve the complete file when no range is requested.
+        const object = await env.PRIVATE_MEDIA.get(requestedFile);
 
         if (!object) {
-            return new Response("Video not found.", {
+            return new Response("Media not found.", {
                 status: 404
             });
         }
@@ -172,7 +204,7 @@ export async function onRequestGet({ request, env }) {
         return new Response(object.body, {
             status: 200,
             headers: {
-                "Content-Type": "video/mp4",
+                "Content-Type": contentType,
                 "Content-Length": String(object.size),
                 "Accept-Ranges": "bytes",
                 "Cache-Control": "private, no-store"
@@ -180,9 +212,9 @@ export async function onRequestGet({ request, env }) {
         });
 
     } catch (error) {
-        console.error("Private video error:", error);
+        console.error("Private media error:", error);
 
-        return new Response("Unable to retrieve video.", {
+        return new Response("Unable to retrieve media.", {
             status: 500
         });
     }
