@@ -1,103 +1,189 @@
+
 function decodeBase64Url(value) {
-  const base64 = value.replace(/-/g, "+").replace(/_/g, "/");
-  const padded = base64 + "=".repeat((4 - (base64.length % 4)) % 4);
-  const binary = atob(padded);
-  return Uint8Array.from(binary, (char) => char.charCodeAt(0));
+    const base64 = value
+        .replace(/-/g, "+")
+        .replace(/_/g, "/");
+
+    const binary = atob(base64);
+    return Uint8Array.from(binary, char => char.charCodeAt(0));
 }
 
-async function isValidSession(request, secret) {
-  const cookieHeader = request.headers.get("Cookie") || "";
-  const cookie = cookieHeader.split(";").map(p => p.trim())
-    .find(p => p.startsWith("media_session="));
-  if (!cookie) return false;
+async function verifySession(token, secret) {
+    if (!token || !secret) return false;
 
-  const token = cookie.slice("media_session=".length);
-  const dot = token.indexOf(".");
-  if (dot < 1) return false;
+    const parts = token.split(".");
+    if (parts.length !== 2) return false;
 
-  const expiresText = token.slice(0, dot);
-  const expires = Number(expiresText);
-  if (!Number.isSafeInteger(expires) || expires <= Math.floor(Date.now() / 1000)) {
-    return false;
-  }
+    const [expiresText, signatureText] = parts;
+    const expires = Number(expiresText);
 
-  try {
-    const key = await crypto.subtle.importKey(
-      "raw", new TextEncoder().encode(secret),
-      { name: "HMAC", hash: "SHA-256" }, false, ["verify"]
-    );
-    return await crypto.subtle.verify(
-      "HMAC", key, decodeBase64Url(token.slice(dot + 1)),
-      new TextEncoder().encode(expiresText)
-    );
-  } catch {
-    return false;
-  }
+    if (!Number.isInteger(expires) ||
+        expires <= Math.floor(Date.now() / 1000)) {
+        return false;
+    }
+
+    try {
+        const key = await crypto.subtle.importKey(
+            "raw",
+            new TextEncoder().encode(secret),
+            { name: "HMAC", hash: "SHA-256" },
+            false,
+            ["verify"]
+        );
+
+        return await crypto.subtle.verify(
+            "HMAC",
+            key,
+            decodeBase64Url(signatureText),
+            new TextEncoder().encode(expiresText)
+        );
+    } catch {
+        return false;
+    }
 }
 
 export async function onRequestGet({ request, env }) {
-  if (!env.SESSION_SECRET || !env.PRIVATE_MEDIA) {
-    return new Response("Server configuration is incomplete.", {
-      status: 500, headers: { "Cache-Control": "no-store" }
-    });
-  }
-
-  if (!(await isValidSession(request, env.SESSION_SECRET))) {
-    return new Response("Unauthorized", {
-      status: 401,
-      headers: {
-        "Cache-Control": "no-store",
-        "Content-Type": "text/plain; charset=utf-8"
-      }
-    });
-  }
-
-  // Fixed R2 object key: users cannot request arbitrary bucket files.
-  const objectKey = "memories/Memories.mp4";
-  const rangeHeaders = request.headers.has("If-Range") ? undefined : request.headers;
-  let object;
-
-  try {
-    object = await env.PRIVATE_MEDIA.get(objectKey, { range: rangeHeaders });
-  } catch (error) {
-    if (error instanceof Error && error.message.endsWith("(10039)")) {
-      const head = await env.PRIVATE_MEDIA.head(objectKey);
-      if (!head) {
-        return new Response("Memory video not found in private storage.", { status: 404 });
-      }
-      return new Response("Range Not Satisfiable", {
-        status: 416,
-        headers: {
-          "Content-Range": `bytes */${head.size}`,
-          "Cache-Control": "no-store"
-        }
-      });
+    // Check the R2 binding and session secret
+    if (!env.PRIVATE_MEDIA || !env.SESSION_SECRET) {
+        return new Response("Server configuration error.", {
+            status: 500
+        });
     }
-    throw error;
-  }
 
-  if (!object) {
-    return new Response("Memory video not found in private storage.", { status: 404 });
-  }
+    // Read the login session cookie
+    const cookies = request.headers.get("Cookie") || "";
+    const sessionCookie = cookies
+        .split(";")
+        .map(cookie => cookie.trim())
+        .find(cookie => cookie.startsWith("media_session="));
 
-  const headers = new Headers();
-  object.writeHttpMetadata(headers);
-  headers.set("Content-Type", "video/mp4");
-  headers.set("Accept-Ranges", "bytes");
-  headers.set("Cache-Control", "private, no-store");
-  headers.set("X-Content-Type-Options", "nosniff");
+    const token = sessionCookie
+        ? sessionCookie.substring("media_session=".length)
+        : "";
 
-  const range = object.range;
-  if (range && "offset" in range &&
-      typeof range.offset === "number" &&
-      typeof range.length === "number" &&
-      range.length > 0 && range.length < object.size) {
-    const end = range.offset + range.length - 1;
-    headers.set("Content-Range", `bytes ${range.offset}-${end}/${object.size}`);
-    headers.set("Content-Length", String(range.length));
-    return new Response(object.body, { status: 206, headers });
-  }
+    // Reject visitors without a valid login session
+    const authorized = await verifySession(
+        token,
+        env.SESSION_SECRET
+    );
 
-  headers.set("Content-Length", String(object.size));
-  return new Response(object.body, { headers });
+    if (!authorized) {
+        return new Response("Unauthorized", {
+            status: 401,
+            headers: {
+                "Cache-Control": "no-store"
+            }
+        });
+    }
+
+    // Retrieve the private video from R2
+    const objectKey = "memories/Memories.mp4";
+    const rangeHeader = request.headers.get("Range");
+
+    let object;
+    let status = 200;
+
+    try {
+        if (rangeHeader) {
+            const match = rangeHeader.match(/^bytes=(\d*)-(\d*)$/);
+
+            if (!match) {
+                return new Response("Invalid range.", {
+                    status: 416
+                });
+            }
+
+            const videoInfo = await env.PRIVATE_MEDIA.head(objectKey);
+
+            if (!videoInfo) {
+                return new Response("Video not found.", {
+                    status: 404
+                });
+            }
+
+            const totalSize = videoInfo.size;
+            let start;
+            let end;
+
+            if (match[1] === "") {
+                const suffixLength = Number(match[2]);
+
+                if (!suffixLength) {
+                    return new Response("Invalid range.", {
+                        status: 416
+                    });
+                }
+
+                start = Math.max(0, totalSize - suffixLength);
+                end = totalSize - 1;
+            } else {
+                start = Number(match[1]);
+                end = match[2] === ""
+                    ? totalSize - 1
+                    : Number(match[2]);
+            }
+
+            if (
+                start >= totalSize ||
+                end < start ||
+                start < 0
+            ) {
+                return new Response("Range not satisfiable.", {
+                    status: 416,
+                    headers: {
+                        "Content-Range": `bytes */${totalSize}`
+                    }
+                });
+            }
+
+            end = Math.min(end, totalSize - 1);
+
+            object = await env.PRIVATE_MEDIA.get(objectKey, {
+                range: {
+                    offset: start,
+                    length: end - start + 1
+                }
+            });
+
+            status = 206;
+
+            const headers = new Headers({
+                "Content-Type": "video/mp4",
+                "Accept-Ranges": "bytes",
+                "Content-Length": String(end - start + 1),
+                "Content-Range": `bytes ${start}-${end}/${totalSize}`,
+                "Cache-Control": "private, no-store"
+            });
+
+            return new Response(object.body, {
+                status,
+                headers
+            });
+        }
+
+        object = await env.PRIVATE_MEDIA.get(objectKey);
+
+        if (!object) {
+            return new Response("Video not found.", {
+                status: 404
+            });
+        }
+
+        return new Response(object.body, {
+            status: 200,
+            headers: {
+                "Content-Type": "video/mp4",
+                "Content-Length": String(object.size),
+                "Accept-Ranges": "bytes",
+                "Cache-Control": "private, no-store"
+            }
+        });
+
+    } catch (error) {
+        console.error("Private video error:", error);
+
+        return new Response("Unable to retrieve video.", {
+            status: 500
+        });
+    }
 }
