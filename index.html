@@ -35,16 +35,19 @@
 
             <h2>Our Little Memories ♡</h2>
 
-            <video
-                id="memoriesVideo"
-                controls
-                playsinline
-                preload="metadata">
+            <div id="memoryLogin">
+                <p>This little collection is just for us. ♡</p>
+                <form id="memoryLoginForm">
+                    <input id="memoryPassword" type="password"
+                        placeholder="Enter our password"
+                        autocomplete="current-password" required>
+                    <button type="submit">Unlock Our Memories ♥</button>
+                </form>
+                <p id="memoryLoginMessage" role="status" aria-live="polite"></p>
+            </div>
 
-                <source
-                    src="assets/memories/Memories.mp4"
-                    type="video/mp4">
-
+            <video id="memoriesVideo" controls playsinline
+                preload="metadata" class="hidden">
                 Your browser does not support video playback.
             </video>
 

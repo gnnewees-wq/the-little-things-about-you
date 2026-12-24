@@ -544,24 +544,22 @@ function finishVinylSession() {
 }
 
 // ==================================
-// MEMORY VIDEO GALLERY
+// PRIVATE MEMORY VIDEO GALLERY
 // ==================================
 
-const memoryGallery =
-    document.getElementById("memoryGallery");
+const memoryGallery = document.getElementById("memoryGallery");
+const memoriesVideo = document.getElementById("memoriesVideo");
+const closeMemoryGallery = document.getElementById("closeMemoryGallery");
+const memoryLogin = document.getElementById("memoryLogin");
+const memoryLoginForm = document.getElementById("memoryLoginForm");
+const memoryPassword = document.getElementById("memoryPassword");
+const memoryLoginMessage = document.getElementById("memoryLoginMessage");
 
-const memoriesVideo =
-    document.getElementById("memoriesVideo");
-
-const closeMemoryGallery =
-    document.getElementById("closeMemoryGallery");
+let memoryAccessGranted = false;
 
 function openMemoryGallery() {
-
-    // Stop background music
     backgroundMusic.pause();
 
-    // Stop vinyl music and hide vinyl controls
     if (vinylSessionActive) {
         finishVinylSession();
         backgroundMusic.pause();
@@ -569,6 +567,22 @@ function openMemoryGallery() {
 
     memoryGallery.classList.remove("hidden");
 
+    if (memoryAccessGranted) {
+        showProtectedMemories();
+    } else {
+        memoryLogin.classList.remove("hidden");
+        memoriesVideo.classList.add("hidden");
+        memoryLoginMessage.textContent = "";
+        memoryPassword.value = "";
+        memoryPassword.focus();
+    }
+}
+
+function showProtectedMemories() {
+    memoryLogin.classList.add("hidden");
+    memoriesVideo.classList.remove("hidden");
+    memoriesVideo.src = "/api/media";
+    memoriesVideo.load();
     memoriesVideo.currentTime = 0;
 
     memoriesVideo.play().catch(error => {
@@ -576,21 +590,54 @@ function openMemoryGallery() {
     });
 }
 
+memoryLoginForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+
+    const password = memoryPassword.value;
+    const submitButton = memoryLoginForm.querySelector("button");
+
+    memoryLoginMessage.classList.remove("error");
+    memoryLoginMessage.textContent = "Checking password...";
+    submitButton.disabled = true;
+
+    try {
+        const response = await fetch("/api/auth", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            credentials: "same-origin",
+            body: JSON.stringify({ password })
+        });
+
+        const result = await response.json();
+
+        if (!response.ok || !result.success) {
+            throw new Error(result.message || "Unable to unlock the memories.");
+        }
+
+        memoryAccessGranted = true;
+        memoryLoginMessage.textContent = "";
+        showProtectedMemories();
+
+    } catch (error) {
+        memoryLoginMessage.textContent =
+            error.message === "Incorrect password."
+                ? "That password isn't quite right. Try again. ♡"
+                : "Unable to unlock the memories. Please try again.";
+        memoryLoginMessage.classList.add("error");
+    } finally {
+        submitButton.disabled = false;
+    }
+});
+
 function closeMemoryGalleryWindow() {
-
     memoriesVideo.pause();
-    memoriesVideo.currentTime = 0;
-
+    memoriesVideo.removeAttribute("src");
+    memoriesVideo.load();
     memoryGallery.classList.add("hidden");
-
-    // Resume background music
     startBackgroundMusic();
 }
 
-closeMemoryGallery.addEventListener(
-    "click",
-    closeMemoryGalleryWindow
-);
+closeMemoryGallery.addEventListener("click", closeMemoryGalleryWindow);
 
 // BUTTON EVENTS
 
